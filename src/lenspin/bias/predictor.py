@@ -641,7 +641,8 @@ def midpoint_nodes(hi: float, n: int, centre: float, half_widths: tuple, fine: i
 
 def lens_grid_fits(model: Model, lam: np.ndarray, dts: np.ndarray, rs: np.ndarray) -> dict:
     """Best fit over (log_mchirp, chi, tc, phic, log_amp) for every lens (dt, r = sqrt I), by one Gauss-Newton step
-    from lam after maximising over time, phase and amplitude. Uses |F|^2 = 1 + I + 2 r sin(2 pi f dt)."""
+    from lam after maximising over time, phase and amplitude. Uses |F|^2 = 1 + I + 2 r sin(2 pi f dt). A point whose
+    step leaves the chirp-mass prior range gets zero likelihood."""
     lam, f = np.append(lam[:3], [0.0, 0.0, 0.0]), model.f
     h, d = model.derivatives(lam, free=(0, 2))
     x = np.array([d[0], d[1], -2j * np.pi * f * h, 1j * h, h])
@@ -670,9 +671,11 @@ def lens_grid_fits(model: Model, lam: np.ndarray, dts: np.ndarray, rs: np.ndarra
     gamma = amp[:, None, None] ** 2 * gamma
     cov = np.linalg.pinv(gamma, hermitian=True)
     move = np.einsum("nij,nj->ni", cov, grad)
-    gain = 0.5 * np.einsum("ni,ni->n", grad, move)
-    return {"loglike": 0.5 * np.abs(b[4]) ** 2 / norm + gain, "gain": gain, "logdet": np.linalg.slogdet(gamma)[1],
-            "chi_eff": lam[2] + move[:, 1], "var_chi": cov[:, 1, 1], "log_mchirp": lam[0] + move[:, 0],
+    log_mchirp, (lo, hi) = lam[0] + move[:, 0], model.log_mchirp_range
+    gain = np.where((log_mchirp > lo) & (log_mchirp < hi), 0.5 * np.einsum("ni,ni->n", grad, move), np.inf)
+    loglike = np.where(np.isfinite(gain), 0.5 * np.abs(b[4]) ** 2 / norm + gain, -np.inf)
+    return {"loglike": loglike, "gain": gain, "logdet": np.linalg.slogdet(gamma)[1],
+            "chi_eff": lam[2] + move[:, 1], "var_chi": cov[:, 1, 1], "log_mchirp": log_mchirp,
             "log_amp": np.log(amp) + move[:, 4]}  # fmt: skip
 
 
