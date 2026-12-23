@@ -64,18 +64,26 @@ STUDIES["network_wide"] = [{**inj, "mchirp_span": (0.4, 1.6)} for inj in STUDIES
 STUDIES["network_xo4a"] = [{**inj, "approximant": "IMRPhenomXO4a"} for inj in STUDIES["network_wide"]]
 NRSUR_MODES = [[2, 2], [2, 1], [2, 0], [2, -1], [2, -2]]
 STUDIES["nrsur"] = [{**SCAN[dt], "approximant": "NRSur7dq4", "mode_array": NRSUR_MODES} for dt in (10.5, 20.5)]
+STUDIES["reverse"] = [
+    {"m1": m1, "m2": m2, "dt": 0.0, "flux": 0.0, "spins": {"a_1": chi_p, "tilt_1": np.pi / 2}, "cosi": cosi, "isky": 0,
+     "network": "HL", "target_snr": 25.0, "mchirp_span": (0.4, 1.6), "distance_range": WIDE_DISTANCE}
+    for m1, m2 in ((100.0, 80.0), (40.0, 20.0))
+    for chi_p in (0.4, 0.8)
+    for cosi in (0.7, 0.2)
+]  # fmt: skip
 STUDY_MODELS = {
     "network": ("precessing", "lensed", "aligned"),
-    "generality": ("precessing", "aligned"),
+    "generality": ("precessing", "aligned", "lensed"),
     "danger": ("precessing", "lensed", "aligned"),
-    "scan": ("precessing", "aligned"),
+    "scan": ("precessing", "aligned", "lensed"),
     "noise_danger": ("lensed", "aligned"),
     "noise_scan": ("precessing", "aligned"),
-    "inclination": ("precessing", "aligned"),
+    "inclination": ("precessing", "aligned", "lensed"),
     "waveform": ("precessing", "aligned"),
     "network_wide": ("precessing", "lensed", "aligned"),
     "network_xo4a": ("precessing", "aligned"),
     "nrsur": ("precessing", "aligned"),
+    "reverse": ("precessing", "aligned", "lensed"),
 }
 INJECTIONS = STUDIES["network"]
 MODELS = ("aligned", "precessing", "lensed")
@@ -226,6 +234,7 @@ def injection_parameters(inj: dict, distance: float | None = None) -> dict:
         "geocent_time": float(GPS_TIME),
         "lens_dt": inj["dt"],
         "lens_flux_ratio": inj["flux"],
+        **inj.get("spins", {}),
     }
 
 
