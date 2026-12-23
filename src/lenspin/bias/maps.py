@@ -6,8 +6,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from lenspin.bias.predictor import (LENSED_AT_FIXED_Q, Model, laplace_posterior, log_evidence, log_z_from, profile_cell,
-                                    summary_of)
+from lenspin.bias.predictor import (LENSED_AT_FIXED_Q, Model, laplace_posterior, lensed_log_evidence, log_z_from,
+                                    profile_cell, summary_of)
 
 REFERENCE_SNR = 25.0
 SNRS = (8.0, 10.0, 12.0, 15.0, 20.0, 25.0, 35.0, 50.0)
@@ -60,28 +60,29 @@ def run_cell(cell: dict) -> tuple[list[dict], list[dict]]:
     best_row = {f"best_{k}": v for k, v in summary_of(best, model.truth).items()}
     best_row["best_ff"] = model.fitting_factor(data, np.exp(best[0]), best[1], best[2], best[2])
     rows = [{**cell, "snr": snr, "mchirp_true": float(np.exp(model.truth[0])), **post, "lens_misfit": misfit, **best_row}
-            for snr, post in posteriors(sol, misfit)]  # fmt: skip
+            for snr, post in posteriors(model, sol, misfit)]  # fmt: skip
     return rows, sol.to_dict("records")
 
 
-def posteriors(sol: pd.DataFrame, misfit: float) -> list[tuple[float, dict]]:
+def posteriors(model: Model, sol: pd.DataFrame, misfit: float) -> list[tuple[float, dict]]:
     """Aligned posterior and ln B(lensed vs aligned) at every SNR, from the fixed-q solutions of one cell."""
-    aligned_all, lensed_all = sol[sol["kind"] == "aligned"], sol[sol["kind"] == "lensed"]
+    aligned_all = sol[sol["kind"] == "aligned"]
+    scales = [snr / REFERENCE_SNR for snr in SNRS]
     out = []
-    for snr in SNRS:
-        s = snr / REFERENCE_SNR
+    for snr, s, log_z_lensed in zip(SNRS, scales, lensed_log_evidence(model, sol, scales)):
         aligned = aligned_all.assign(log_z_s=[log_z_from(r, s) for r in aligned_all.to_dict("records")])
-        lensed = lensed_all.assign(log_z_s=[log_z_from(r, s) for r in lensed_all.to_dict("records")])
         post = laplace_posterior(aligned, "log_z_s", var_scale=1.0 / s**2)
-        lnb = log_evidence(lensed, "log_z_s", var_scale=1.0 / s**2) - post.pop("log_z")
+        lnb = log_z_lensed - post.pop("log_z")
         out.append((snr, {**post, "lnB_lensed_vs_aligned": lnb, "lnB_perfect_lens": lnb + s**2 * misfit}))
     return out
 
 
 def rederive_cell(task: tuple) -> list[dict]:
     old, sol = (pd.DataFrame(x) for x in task)
+    model = Model(injection(old.iloc[0].to_dict()), "xp", REFERENCE_SNR, old["optics"].iloc[0])
     old = old.set_index("snr")
-    return [{**old.loc[snr].to_dict(), "snr": snr, **post} for snr, post in posteriors(sol, old["lens_misfit"].iloc[0])]
+    return [{**old.loc[snr].to_dict(), "snr": snr, **post}
+            for snr, post in posteriors(model, sol, old["lens_misfit"].iloc[0])]  # fmt: skip
 
 
 def rederive(outdir: Path, workers: int) -> None:

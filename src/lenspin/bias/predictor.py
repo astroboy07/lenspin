@@ -56,6 +56,14 @@ CHI_SIGMAS = 5.0
 CHI_EDGE = 0.985
 VARIANCES = ("var_log_mchirp", "var_chi", "cov_log_mchirp_chi")
 LENS_BOX = {"lens_dt": (0.0, DT_MAX), "lens_flux": (0.0, 1.0)}
+LENS_NODES = (120, 12)
+LENS_FINE_DT = (2.5e-3, 5e-4)
+LENS_FINE_R = (0.15,)
+LENS_FINE_NODES = (21, 13)
+LENS_CHI = np.linspace(-CHI_EDGE, CHI_EDGE, 161)
+LENS_U_NODES = 400
+SHIFT_MAX = 0.075
+COARSE = 8
 
 
 def eta_to_q(eta: float) -> float:
@@ -118,13 +126,13 @@ def log_spin_integral(chi: float, q: float, grad: float, curv: float) -> float:
     return float(np.log(max(value, 1e-300)) + top + np.log1p(q))
 
 
-def log_spin_marginal(chi: np.ndarray, q: float, grad: float, curv: float) -> np.ndarray:
+def log_spin_marginal(chi: np.ndarray, q: float, grad: float, curv: float, nodes: int = U_NODES) -> np.ndarray:
     """log_spin_integral for an array of chi, by the midpoint rule in u."""
     lo = np.maximum((-SPIN_MAX - chi) / q, chi - SPIN_MAX)
     hi = np.minimum((SPIN_MAX - chi) / q, chi + SPIN_MAX)
-    u = lo[:, None] + (hi - lo)[:, None] * (np.arange(U_NODES) + 0.5) / U_NODES
+    u = lo[:, None] + (hi - lo)[:, None] * (np.arange(nodes) + 0.5) / nodes
     log_f = log_spin_prior(chi[:, None] + q * u) + log_spin_prior(chi[:, None] - u) + grad * u - 0.5 * curv * u * u
-    return logsumexp(log_f, axis=1) + np.log((hi - lo) / U_NODES) + np.log1p(q)
+    return logsumexp(log_f, axis=1) + np.log((hi - lo) / nodes) + np.log1p(q)
 
 
 def chi_density(row: dict, s2: float = 1.0) -> tuple[np.ndarray, np.ndarray] | None:
@@ -623,8 +631,91 @@ def mixture(profile: pd.DataFrame, column: str, var_scale: float, correct: bool 
     return profile, shapes, weight
 
 
-def log_evidence(profile: pd.DataFrame, column: str = "log_z", var_scale: float = 1.0) -> float:
-    return float(logsumexp(mixture(profile, column, var_scale)[2]))
+def midpoint_nodes(hi: float, n: int, centre: float, half_widths: tuple, fine: int) -> tuple[np.ndarray, np.ndarray]:
+    """n uniform nodes on (0, hi) plus finer ones around centre, with the width of the cell of each node."""
+    x = [hi * (np.arange(n) + 0.5) / n, *(np.linspace(centre - w, centre + w, fine) for w in half_widths)]
+    x = np.unique(np.concatenate(x))
+    x = x[(x > 0) & (x < hi)]
+    return x, np.diff(np.concatenate([[0.0], 0.5 * (x[1:] + x[:-1]), [hi]]))
+
+
+def lens_grid_fits(model: Model, lam: np.ndarray, dts: np.ndarray, rs: np.ndarray) -> dict:
+    """Best fit over (log_mchirp, chi, tc, phic, log_amp) for every lens (dt, r = sqrt I), by one Gauss-Newton step
+    from lam after maximising over time, phase and amplitude. Uses |F|^2 = 1 + I + 2 r sin(2 pi f dt)."""
+    lam, f = np.append(lam[:3], [0.0, 0.0, 0.0]), model.f
+    h, d = model.derivatives(lam, free=(0, 2))
+    x = np.array([d[0], d[1], -2j * np.pi * f * h, 1j * h, h])
+    n = 4 * UPSAMPLE * 2 ** int(np.ceil(np.log2(model.grid.k_max + 1)))
+    pad = np.zeros((5, n), complex)
+    pad[:, model.grid.k_min : model.grid.k_max + 1] = np.conj(x) * model.lensed * model.weight
+    z = np.fft.ifft(pad, axis=1) * n
+    step = 1.0 / (n * model.grid.df)
+    whole = np.floor(dts / step).astype(int)
+    part = dts / step - whole
+    delayed = lambda i, t, a: (1 - part[a]) * z[i, (t + whole[a]) % n] + part[a] * z[i, (t + whole[a] + 1) % n]
+    coarse = np.arange(-int(SHIFT_MAX / step), int(SHIFT_MAX / step), COARSE)
+    peak = [coarse[np.argmax(np.abs(z[4, coarse % n] - 1j * rs[:, None] * delayed(4, coarse, a)), axis=1)]
+            for a in range(len(dts))]  # fmt: skip
+    a, r = np.repeat(np.arange(len(dts)), len(rs)), np.tile(rs, len(dts))
+    near = np.concatenate(peak)[:, None] + np.arange(-COARSE, COARSE + 1)
+    overlap = np.abs(z[4, near % n] - 1j * r[:, None] * delayed(4, near, a[:, None]))
+    t = near[np.arange(len(r)), np.argmax(overlap, axis=1)]
+    b = np.array([z[i, t % n] - 1j * r * delayed(i, t, a) for i in range(5)])
+    pairs = (np.conj(x)[:, None] * x[None] * model.weight).real.reshape(25, -1)
+    beat = (np.sin(2 * np.pi * np.outer(dts, f)) @ pairs.T)[a].reshape(-1, 5, 5)
+    gamma = (1 + r**2)[:, None, None] * pairs.sum(1).reshape(5, 5) + 2 * r[:, None, None] * beat
+    norm = gamma[:, 4, 4]
+    amp = np.abs(b[4]) / norm
+    grad = (b * np.exp(-1j * np.angle(b[4]))).real.T * amp[:, None] - amp[:, None] ** 2 * gamma[:, :, 4]
+    gamma = amp[:, None, None] ** 2 * gamma
+    cov = np.linalg.pinv(gamma, hermitian=True)
+    move = np.einsum("nij,nj->ni", cov, grad)
+    gain = 0.5 * np.einsum("ni,ni->n", grad, move)
+    return {"loglike": 0.5 * np.abs(b[4]) ** 2 / norm + gain, "gain": gain, "logdet": np.linalg.slogdet(gamma)[1],
+            "chi_eff": lam[2] + move[:, 1], "var_chi": cov[:, 1, 1], "log_mchirp": lam[0] + move[:, 0],
+            "log_amp": np.log(amp) + move[:, 4]}  # fmt: skip
+
+
+def lens_grid_log_z(fits: dict, q: float, grad: float, curv: float, s2: float) -> np.ndarray:
+    """Fixed-q log evidence of every lens grid point at squared SNR scale s2, with the spin prior integrated over the
+    chi likelihood. The convention is that of log_z_from with spin_prior_correction."""
+    log_spin = log_spin_marginal(LENS_CHI, q, s2 * grad, s2 * curv, LENS_U_NODES)
+    half = 0.5 * (LENS_CHI[1] - LENS_CHI[0])
+    edges = np.append(LENS_CHI - half, LENS_CHI[-1] + half)
+    sigma = np.sqrt(np.maximum(fits["var_chi"], 1e-12) / s2)[:, None]
+    mass = np.diff(ndtr((edges - fits["chi_eff"][:, None]) / sigma), axis=1)
+    spin = np.log(np.maximum(mass @ np.exp(log_spin - log_spin.max()), 1e-300)) + log_spin.max()
+    k = len(AT_FIXED_Q)
+    return (s2 * fits["loglike"] + 0.5 * k * np.log(2 * np.pi) - 0.5 * (fits["logdet"] + k * np.log(s2)) + spin
+            + 2.0 * fits["log_mchirp"] - 3.0 * fits["log_amp"])  # fmt: skip
+
+
+def lensed_log_evidence(model: Model, solutions: pd.DataFrame, snr_scales: tuple) -> list[float]:
+    """Lensed log evidence at each SNR scale, integrated numerically over the prior ranges of the lens delay and flux
+    ratio. A Laplace approximation in those two fails where the data do not constrain the lens. At each q the grid
+    starts from the best stored aligned and lensed fits, and each point uses the one that needs the smaller step."""
+    lensed = solutions[solutions["kind"] == "lensed"]
+    centre = lensed.loc[lensed["loglike"].idxmax()]
+    dts, dt_width = midpoint_nodes(DT_MAX, LENS_NODES[0], centre["lens_dt"], LENS_FINE_DT, LENS_FINE_NODES[0])
+    rs, r_width = midpoint_nodes(1.0, LENS_NODES[1], np.sqrt(centre["lens_flux"]), LENS_FINE_R, LENS_FINE_NODES[1])
+    log_prior_mass = np.log(np.outer(dt_width / DT_MAX, 2 * rs * r_width)).ravel()
+    rows = []
+    for q, group in solutions.groupby("q"):
+        eta = q / (1 + q) ** 2
+        fits, slopes = [], []
+        for _, best in group.sort_values("loglike", ascending=False).groupby("kind").head(1).iterrows():
+            lam = np.array([best["log_mchirp"], eta, best["chi_eff"], best["tc"], best["phic"], best["log_amp"]])
+            if best["kind"] == "lensed":
+                lam = np.append(lam, [best["lens_dt"], best["lens_flux"]])
+            terms = model.laplace_terms(model.lensed, lam, AT_FIXED_Q)
+            fits.append(lens_grid_fits(model, lam, dts, rs))
+            slopes.append((terms["grad"], terms["curv"]))
+        choice = np.argmin([f["gain"] for f in fits], axis=0)
+        for s in snr_scales:
+            log_z = np.array([lens_grid_log_z(f, q, *g, s**2) for f, g in zip(fits, slopes)])
+            rows.append({"q": q, "s": s, "log_z": logsumexp(log_z[choice, np.arange(len(choice))] + log_prior_mass)})
+    table = pd.DataFrame(rows)
+    return [float(logsumexp(q_weights(table[table["s"] == s]))) for s in snr_scales]
 
 
 def laplace_posterior(profile: pd.DataFrame, column: str = "log_z", var_scale: float = 1.0,
@@ -671,15 +762,16 @@ def profile(table: pd.DataFrame, fits: pd.DataFrame, study: str, optics: str,
         tasks += [(study, index, optics, kind, starts) for kind in ("aligned", "lensed")]
     with ProcessPoolExecutor(workers) as pool:
         solutions = pd.DataFrame([row for rows in pool.map(profile_task, tasks, chunksize=1) for row in rows])
-    return table.merge(laplace_summary(solutions), on="index"), solutions
+    return table.merge(laplace_summary(solutions, study, optics), on="index"), solutions
 
 
-def laplace_summary(solutions: pd.DataFrame) -> pd.DataFrame:
+def laplace_summary(solutions: pd.DataFrame, study: str, optics: str) -> pd.DataFrame:
     summary = []
     for index, group in solutions.groupby("index"):
         aligned = laplace_posterior(group[group["kind"] == "aligned"])
+        log_z_lensed = lensed_log_evidence(cached_model(study, index, "xp", optics), group, (1.0,))[0]
         summary.append({"index": index, **{f"lap_{k}": v for k, v in aligned.items()},
-                        "lap_lnB_lensed_vs_aligned": log_evidence(group[group["kind"] == "lensed"]) - aligned["log_z"]})  # fmt: skip
+                        "lap_lnB_lensed_vs_aligned": log_z_lensed - aligned["log_z"]})  # fmt: skip
     return pd.DataFrame(summary)
 
 
@@ -788,7 +880,7 @@ def main() -> None:
         table = pd.read_csv(args.outdir / f"predictor_{tag}.csv")
         table = table[[c for c in table.columns if not c.startswith(("lap_", "is_")) and c not in ("min_ess", "max_dlogz")]]
         solutions = pd.read_csv(args.outdir / f"predictor_profile_{tag}.csv")
-        table = table.merge(laplace_summary(solutions), on="index")
+        table = table.merge(laplace_summary(solutions, args.study, args.optics), on="index")
         if args.importance:
             checked_summary, checked = importance_check(solutions, args.study, args.importance, args.optics, args.workers)
             checked.to_csv(args.outdir / f"predictor_importance_{tag}.csv", index=False)
