@@ -71,6 +71,22 @@ STUDIES["reverse"] = [
     for chi_p in (0.4, 0.8)
     for cosi in (0.7, 0.2)
 ]  # fmt: skip
+SOURCE_KEYS = ("a_1", "a_2", "tilt_1", "tilt_2", "phi_12", "phi_jl", "theta_jn", "psi", "phase", "ra", "dec")
+# Best precessing fits to the "scan" signals (mimics.py): m1, m2, cosi, SOURCE_KEYS. The second one is the best fit of the
+# 400-live-point analysis, which found the near-equal-mass mode.
+MIMICS = (
+    (116.83, 31.52, -0.281, 0.99, 0.89, 2.655, 2.921, 3.568, 0.441, 1.855, 0.212, 0.495, 6.231, 0.891),
+    (109.39, 84.54, 0.164, 0.983, 0.989, 0.766, 1.96, 3.145, 5.223, 1.406, 1.225, 2.695, 6.266, 0.867),
+    (112.37, 88.19, 0.076, 0.988, 0.966, 0.778, 2.028, 3.155, 5.632, 1.495, 2.82, 1.17, 6.259, 0.813),
+    (145.71, 48.15, -0.116, 0.269, 0.958, 0.802, 1.669, 2.053, 0.871, 1.687, 3.016, 1.098, 6.235, 0.845),
+    (100.85, 26.47, -0.916, 0.987, 0.334, 3.129, 2.655, 0.084, 1.808, 2.729, 0.331, 3.475, 6.282, 0.97),
+)
+STUDIES["mimic"] = [
+    {"m1": m1, "m2": m2, "dt": 0.0, "flux": 0.0, "spins": dict(zip(SOURCE_KEYS, source)), "cosi": cosi, "isky": 0,
+     "network": "HL", "target_snr": 25.0, "mchirp_span": (0.4, 1.6), "distance_range": WIDE_DISTANCE, "duration": 4.0}
+    for m1, m2, cosi, *source in MIMICS
+]  # fmt: skip
+STUDIES["mimic_hm"] = [{**inj, "approximant": "IMRPhenomXPHM"} for inj in STUDIES["mimic"]]
 STUDY_MODELS = {
     "network": ("precessing", "lensed", "aligned"),
     "generality": ("precessing", "aligned", "lensed"),
@@ -84,6 +100,8 @@ STUDY_MODELS = {
     "network_xo4a": ("precessing", "aligned"),
     "nrsur": ("precessing", "aligned"),
     "reverse": ("precessing", "aligned", "lensed"),
+    "mimic": ("precessing", "aligned", "lensed"),
+    "mimic_hm": ("precessing", "aligned", "lensed"),
 }
 INJECTIONS = STUDIES["network"]
 MODELS = ("aligned", "precessing", "lensed")
