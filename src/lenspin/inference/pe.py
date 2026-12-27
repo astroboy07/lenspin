@@ -87,6 +87,28 @@ STUDIES["mimic"] = [
     for m1, m2, cosi, *source in MIMICS
 ]  # fmt: skip
 STUDIES["mimic_hm"] = [{**inj, "approximant": "IMRPhenomXPHM"} for inj in STUDIES["mimic"]]
+VIEWING_SIDES = ((0.0, np.pi / 2), (np.pi / 2, np.pi))
+# Higher-mode mimics 0 and 4 have a narrow true solution, sampled in a box around it; the box of mimic 1 is a control.
+MIMIC_BOXES = {
+    0: {"chirp_mass": (43.5, 59.0), "mass_ratio": (0.20, 0.37), "a_1": (0.72, 0.99), "tilt_1": (2.35, np.pi)},
+    4: {"chirp_mass": (38.8, 47.5), "mass_ratio": (0.15, 0.30), "a_1": (0.5, 0.99), "tilt_1": (2.9, np.pi)},
+    1: {"chirp_mass": (70.0, 92.0), "mass_ratio": (0.70, 1.0), "a_1": (0.55, 0.99), "a_2": (0.45, 0.99), "tilt_1": (0.0, 1.3),
+        "tilt_2": (1.3, np.pi)},
+}  # fmt: skip
+STUDIES["mimic_hm_box"] = [
+    {**STUDIES["mimic_hm"][i], "source": ("mimic_hm", i), "box": {**MIMIC_BOXES[i], "theta_jn": side}}
+    for i in (0, 4)
+    for side in VIEWING_SIDES
+] + [{**STUDIES["mimic_hm"][1], "source": ("mimic_hm", 1), "box": MIMIC_BOXES[1]}]
+# Posterior range of the full-prior fit, widened by 15% on each side.
+CHECK_BOXES = {
+    ("mimic", 4): {"chirp_mass": (36.819, 64.142), "mass_ratio": (0.1251, 0.3006), "a_1": (0.4315, 0.99), "tilt_1": (1.708, np.pi)},
+    ("generality", 11): {"chirp_mass": (31.108, 106.696), "mass_ratio": (0.05, 0.4158)},
+    ("generality", 16): {"chirp_mass": (63.595, 94.631), "mass_ratio": (0.3353, 1.0)},
+    ("network_wide", 2): {"chirp_mass": (38.503, 64.109), "mass_ratio": (0.1472, 0.3069), "a_1": (0.5781, 0.99), "tilt_1": (2.7882, np.pi)},
+    ("reverse", 7): {"chirp_mass": (22.761, 26.402), "mass_ratio": (0.2413, 0.8330), "a_1": (0.3604, 0.99), "tilt_1": (1.0831, 2.0232)},
+}  # fmt: skip
+STUDIES["box_check"] = [{**STUDIES[s][i], "source": (s, i), "box": box} for (s, i), box in CHECK_BOXES.items()]
 STUDY_MODELS = {
     "network": ("precessing", "lensed", "aligned"),
     "generality": ("precessing", "aligned", "lensed"),
@@ -102,6 +124,8 @@ STUDY_MODELS = {
     "reverse": ("precessing", "aligned", "lensed"),
     "mimic": ("precessing", "aligned", "lensed"),
     "mimic_hm": ("precessing", "aligned", "lensed"),
+    "mimic_hm_box": ("precessing",),
+    "box_check": ("precessing",),
 }
 INJECTIONS = STUDIES["network"]
 MODELS = ("aligned", "precessing", "lensed")
@@ -318,6 +342,8 @@ def make_priors(model: str, inj: dict) -> bilby.gw.prior.BBHPriorDict:
     if model == "lensed":
         priors["lens_dt"] = bilby.core.prior.Uniform(0.0, DT_MAX, name="lens_dt")
         priors["lens_flux_ratio"] = bilby.core.prior.Uniform(0.0, 1.0, name="lens_flux_ratio")
+    for key, (low, high) in inj.get("box", {}).items():
+        priors[key] = type(priors[key])(minimum=low, maximum=high, name=key)
     return priors
 
 
