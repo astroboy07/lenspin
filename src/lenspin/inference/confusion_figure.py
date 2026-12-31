@@ -14,7 +14,7 @@ OPEN = {"markersize": 4, "markerfacecolor": "none", "markeredgecolor": GREEN, "m
 GROUPS = {
     "lensed": ("lensed, nonspinning", {"marker": "o", "color": BLUE, **FILLED}),
     "precessing": ("precessing, not lensed", {"marker": "s", "color": ORANGE, **FILLED}),
-    "mimic": ("precessing, not lensed,\nbest fit to a lensed signal", {"marker": "D", "color": GREEN, **FILLED}),
+    "mimic": ("precessing, not lensed,\nfitted to a lensed signal", {"marker": "D", "color": GREEN, **FILLED}),
     "mimic_hm": ("same, with higher modes", {"marker": "D", **OPEN}),
 }
 EXAMPLE = 0
